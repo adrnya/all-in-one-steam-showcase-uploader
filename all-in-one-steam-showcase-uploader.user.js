@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         All-In-One Steam Showcase Uploader
 // @namespace    https://steamcommunity.com/
-// @version      0.7.0-en
-// @description  Batch upload images/GIFs as Steam showcase items (Workshop / Screenshots / Artwork / Guide + experimental Video). Uses Steam Chat client channel. Supports title, description, visibility; auto-converts WebP/HEIC/AVIF/BMP.
-// @icon         data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='64'%20height='64'%20viewBox='0%200%2064%2064'%3E%3Crect%20x='2'%20y='2'%20width='60'%20height='60'%20rx='14'%20fill='%2316181d'/%3E%3Cg%20fill='none'%20stroke='%235865f2'%20stroke-width='3'%20stroke-linejoin='round'%20stroke-linecap='round'%3E%3Cpath%20d='M32%2012%2050%2022v20L32%2052%2014%2042V22L32%2012Z'/%3E%3Cpath%20d='M14%2022l18%2010%2018-10'/%3E%3Cpath%20d='M32%2032v20'/%3E%3C/g%3E%3C/svg%3E
+// @version      0.7.0
+// @description  Batch upload images/GIFs as Steam showcase items (Artwork / Screenshot / Workshop / Guide). Uses Steam Chat client channel. Supports title, description, visibility, guide icon; auto-converts WebP/HEIC/AVIF/BMP.
+// @icon         https://raw.githubusercontent.com/adrnya/all-in-one-steam-showcase-uploader/main/logo.png
 // @author       SmallRob
 // @match        https://steamcommunity.com/*
 // @grant        unsafeWindow
@@ -13,6 +13,7 @@
 // @grant        GM_openInTab
 // @grant        GM_registerMenuCommand
 // @connect      steamcommunity.com
+// @connect      raw.githubusercontent.com
 // @connect      blob.core.windows.net
 // @connect      amazonaws.com
 // @connect      storage.googleapis.com
@@ -34,11 +35,12 @@
 
   const TARGETS = {
     workshop: { label: 'Workshop', cloud: 767, consumer: 480, fileType: 0, slots: 5, kind: 'publish' },
-    screenshot: { label: 'Screenshots', cloud: 760, consumer: 760, fileType: 5, slots: 1, kind: 'screenshot' },
+    screenshot: { label: 'Screenshot', cloud: 760, consumer: 760, fileType: 5, slots: 1, kind: 'screenshot' },
     artwork: { label: 'Artwork', cloud: 767, consumer: 767, fileType: 3, slots: 1, kind: 'artwork' },
-    guide: { label: 'Guide', cloud: 0, consumer: 0, fileType: 9, slots: 1, kind: 'guide' },
-    video: { label: 'Video', cloud: 767, consumer: 730, fileType: 4, slots: 1, kind: 'video' },
+    guide: { label: 'Guide', cloud: 767, consumer: 760, fileType: 9, slots: 1, kind: 'guide' },
   };
+
+  const MODE_ORDER = ['artwork', 'screenshot', 'workshop', 'guide'];
 
   const VISIBILITY_ENUM = { public: 0, friends: 1, private: 2 };
   const SCREENSHOT_PERMS = { public: 8, friends: 4, private: 2 };
@@ -110,14 +112,6 @@
     let s = '';
     for (const b of bytes) s += b.toString(16).padStart(2, '0');
     return s;
-  }
-
-  function groupIndex(index, size) {
-    return Math.floor(index / Math.max(1, size));
-  }
-
-  function groupCount(total, size) {
-    return Math.ceil(total / Math.max(1, size));
   }
 
   function storageProvider(host) {
@@ -220,12 +214,6 @@
       BAD_FILE: 'Unsupported file format.',
       DECODE: 'Could not decode this image.',
       ENCODE: 'Could not encode this image.',
-      NO_FILE_INPUT: 'Guide editor file input not found.',
-      FILE: 'Failed to attach file to guide editor.',
-      NO_SUBMIT: 'Guide submit button not found.',
-      MANAGE_TIMEOUT: 'Guide management page timed out.',
-      PUBLISH_TIMEOUT: 'Guide publish timed out.',
-      Timeout: 'Guide upload timed out.',
     };
     if (map[code]) return map[code];
     if (code.startsWith('CLOUD_BEGIN_')) return 'Steam Cloud rejected the file. Please try again.';
@@ -364,15 +352,11 @@
   const PANEL_ID = 'ssu-panel-root';
   const STATE_KEY = 'ssu.prefs.v1';
   const POS_KEY = 'ssu.panel.pos.v1';
-  const GUIDE_JOB_KEY = 'ssu.guide.job';
-  const GUIDE_STATE_KEY = 'ssu.guide.state';
-  const GUIDE_RESULT_PREFIX = 'ssu.guide.result.';
+  const LOGO_URL = 'https://raw.githubusercontent.com/adrnya/all-in-one-steam-showcase-uploader/main/logo.png';
   const IS_CHAT = /^\/chat(\/|$)/.test(location.pathname);
-  const IS_GUIDE_EDIT = /^\/sharedfiles\/editguide/.test(location.pathname);
-  const IS_GUIDE_MANAGE = /^\/sharedfiles\/manageguide/.test(location.pathname);
   const win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
-  const modeDefs = Object.keys(TARGETS).filter((key) => key !== 'video').map((key) => ({ key, ...TARGETS[key] }));
+  const modeDefs = MODE_ORDER.map((key) => ({ key, ...TARGETS[key] }));
 
   function cm() {
     const app = win.g_FriendsUIApp;
@@ -575,7 +559,8 @@
     const { target, steamid, bytes, sha, ext, title, onStage } = job;
     const meta = FULL_HEIGHT_DIMS;
     const visibility = job.visibility || 'public';
-    const description = target.kind === 'video' ? '' : (job.description || '');
+    const description = job.description || '';
+    const consumer = job.consumer || target.consumer;
     const link = connectCM(steamid);
     const assertAccount = () => {
       if (accountId() !== steamid) throw makeError('ACCOUNT_CHANGED', 'Account changed during upload');
@@ -655,14 +640,14 @@
           }
           try {
             await link.call('PublishedFile.Update#1', [
-              [1, 0, target.consumer], [2, 1, id], [15, 0, meta.w], [16, 0, meta.h],
+              [1, 0, consumer], [2, 1, id], [15, 0, meta.w], [16, 0, meta.h],
             ], 20000);
           } catch (error) {}
           return id;
         }
         const visEnum = VISIBILITY_ENUM[visibility] || 0;
         const published = await link.send(7311, [
-          [1, 0, target.cloud], [2, 2, filename], [3, 2, filename], [4, 0, target.consumer],
+          [1, 0, target.cloud], [2, 2, filename], [3, 2, filename], [4, 0, consumer],
           [5, 2, title], [6, 2, description], [9, 0, 0], [10, 0, visEnum], [11, 0, target.fileType],
         ], null, 45000).catch((error) => {
           if (isNotSentRetryable(error) && attempt < 6) return null;
@@ -674,10 +659,10 @@
         if (published.emsg !== 7312 || result !== 1 || !isValidPublishedId(id)) {
           throw makeError('PUBLISH_' + result, 'Steam did not publish the item (' + result + ')');
         }
-        if (target.kind === 'artwork') {
+        if (target.kind === 'artwork' || target.kind === 'guide') {
           try {
             await link.call('PublishedFile.Update#1', [
-              [1, 0, target.consumer], [2, 1, id], [15, 0, meta.w], [16, 0, meta.h],
+              [1, 0, consumer], [2, 1, id], [15, 0, meta.w], [16, 0, meta.h],
             ], 20000);
           } catch (error) {}
         }
@@ -689,185 +674,14 @@
     }
   }
 
-  // ---------- Guide showcase (experimental) ----------
-  function guideDataKey(id) {
-    return GUIDE_JOB_KEY + '.data.' + id;
-  }
-
-  function guideReadJob() {
-    try {
-      const raw = localStorage.getItem(GUIDE_JOB_KEY);
-      if (!raw) return null;
-      const job = JSON.parse(raw);
-      job.base64 = GM_getValue(guideDataKey(job.id), '');
-      return job.base64 ? job : null;
-    } catch (error) {
-      return null;
-    }
-  }
-
-  function guideWriteResult(id, payload) {
-    try {
-      localStorage.setItem(GUIDE_RESULT_PREFIX + id, JSON.stringify(payload));
-    } catch (error) {}
-  }
-
-  function guideReadResult(id) {
-    try {
-      const raw = localStorage.getItem(GUIDE_RESULT_PREFIX + id);
-      return raw ? JSON.parse(raw) : null;
-    } catch (error) {
-      return null;
-    }
-  }
-
-  function guideClearJob() {
-    const job = guideReadJob();
-    try {
-      localStorage.removeItem(GUIDE_JOB_KEY);
-      localStorage.removeItem(GUIDE_STATE_KEY);
-      if (job) GM_setValue(guideDataKey(job.id), '');
-    } catch (error) {}
-  }
-
-  async function guideFill(job) {
-    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-    const until = Date.now() + 40000;
-    const pick = () => document.querySelector('#file') || document.querySelector('#file_1');
-    while (Date.now() < until && !pick()) await sleep(250);
-    const input = pick();
-    if (!input) return { ok: false, error: 'NO_FILE_INPUT' };
-    try {
-      const bin = atob(job.base64);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      const file = new File([bytes], job.name, { type: job.type });
-      const transfer = new DataTransfer();
-      transfer.items.add(file);
-      input.files = transfer.files;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-    } catch (error) {
-      return { ok: false, error: 'FILE' };
-    }
-    for (const selector of ['#agree_terms', '#ownership_check']) {
-      const box = document.querySelector(selector);
-      if (box) {
-        box.checked = true;
-        box.dispatchEvent(new Event('change', { bubbles: true }));
-      }
-    }
-    const title = document.querySelector('.titleField') || document.querySelector('#title');
-    if (title) {
-      title.value = job.title;
-      title.dispatchEvent(new Event('input', { bubbles: true }));
-    }
-    try { win.v_trim = (value) => value; } catch (error) {}
-    await sleep(1500);
-    const link = document.querySelector('a[href="javascript:SubmitGuide();"]');
-    if (link) link.click();
-    else if (typeof win.SubmitGuide === 'function') win.SubmitGuide();
-    else return { ok: false, error: 'NO_SUBMIT' };
-    return { ok: true };
-  }
-
-  function guideManageStep() {
-    const preview = document.querySelector('a[href*="preview=true"]');
-    if (document.querySelector('a[href*="editguidesubsection"]')) {
-      if (preview) {
-        preview.click();
-        return 'preview';
-      }
-      return 'wait';
-    }
-    const add = document.querySelector('a[href="javascript:AddNewSubSection()"]');
-    if (add) {
-      add.click();
-      return 'section';
-    }
-    return 'wait';
-  }
-
-  function guidePublishStep() {
-    const direct = document.querySelector('a[href="javascript:PublishGuide();"]');
-    if (direct) {
-      direct.click();
-      return true;
-    }
-    const green = Array.from(document.querySelectorAll('a.btn_green_white_innerfade'))
-      .find((node) => /publish/i.test(node.textContent || ''));
-    if (green) {
-      green.click();
-      return true;
-    }
-    return false;
-  }
-
-  async function runGuideWorker() {
-    let state = null;
-    try {
-      state = JSON.parse(localStorage.getItem(GUIDE_STATE_KEY) || 'null');
-    } catch (error) {}
-    const job = guideReadJob();
-    if (!job || !job.id) return;
-    if (!state || state.id !== job.id) state = { id: job.id, phase: 'start', at: Date.now() };
-    if (Date.now() - (state.at || 0) > 10 * 60 * 1000) {
-      guideClearJob();
-      return;
-    }
-    const save = () => {
-      try { localStorage.setItem(GUIDE_STATE_KEY, JSON.stringify(state)); } catch (error) {}
-    };
-    const finish = (payload) => {
-      guideWriteResult(job.id, payload);
-      guideClearJob();
-    };
-
-    if (IS_GUIDE_EDIT && state.phase === 'start') {
-      const result = await guideFill(job);
-      if (!result.ok) return finish({ ok: false, error: result.error });
-      state.phase = 'submitted';
-      save();
-      return;
-    }
-    if (IS_GUIDE_MANAGE && state.phase === 'submitted') {
-      for (let i = 0; i < 25; i++) {
-        const step = guideManageStep();
-        if (step === 'preview') {
-          state.phase = 'preview';
-          save();
-          return;
-        }
-        if (step === 'section') state.phase = 'section';
-        save();
-        await new Promise((resolve) => setTimeout(resolve, 600));
-      }
-      return finish({ ok: false, error: 'MANAGE_TIMEOUT' });
-    }
-    if (location.search.includes('preview=true') && (state.phase === 'preview' || state.phase === 'section')) {
-      for (let i = 0; i < 30; i++) {
-        if (guidePublishStep()) {
-          state.phase = 'published';
-          save();
-          return;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 600));
-      }
-      return finish({ ok: false, error: 'PUBLISH_TIMEOUT' });
-    }
-    if (/\/sharedfiles\/filedetails\//.test(location.pathname) && location.search.includes('id=') && state.phase === 'published') {
-      const match = location.search.match(/[?&]id=(\d+)/);
-      if (match) return finish({ ok: true, id: match[1], url: location.href });
-    }
-  }
-
   // ---------- Panel UI ----------
   const state = {
-    mode: 'workshop',
+    mode: 'artwork',
     titleMode: 'filename',
     titleText: '',
     description: '',
     visibility: 'public',
+    guideIcon: 'none',
     items: [],
     busy: false,
     paused: false,
@@ -885,6 +699,8 @@
       if (typeof saved.titleText === 'string') state.titleText = saved.titleText;
       if (typeof saved.description === 'string') state.description = saved.description;
       if (['public', 'friends', 'private'].includes(saved.visibility)) state.visibility = saved.visibility;
+      if (['none', 'steam'].includes(saved.guideIcon)) state.guideIcon = saved.guideIcon;
+      else state.guideIcon = 'none';
     } catch (error) {}
   }
 
@@ -893,6 +709,7 @@
       GM_setValue(STATE_KEY, JSON.stringify({
         mode: state.mode, titleMode: state.titleMode, titleText: state.titleText,
         description: state.description, visibility: state.visibility,
+        guideIcon: state.guideIcon,
       }));
     } catch (error) {}
   }
@@ -922,158 +739,172 @@
 * { box-sizing: border-box; }
 .panel {
   position: fixed; right: 18px; bottom: 18px; width: 360px; z-index: 2147483000;
-  font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
-  color: #e6e8ee; background: #16181d;
-  border: 1px solid #2a2f3a; border-radius: 12px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, .4); overflow: hidden;
+  font: 12.5px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+  color: #f1edff;
+  background-color: #131219;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, .028) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, .028) 1px, transparent 1px);
+  background-size: 24px 24px;
+  border: 1.5px solid #3c335c;
+  border-radius: 16px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, .55), 0 0 0 1px rgba(124, 92, 255, .08) inset;
+  overflow: hidden;
   max-height: calc(100vh - 36px); display: flex; flex-direction: column;
 }
 .panel.collapsed .body, .panel.collapsed .foot, .panel.collapsed .status, .panel.collapsed .summary { display: none; }
 .panel.collapsed { max-height: none; }
 .head {
-  display: flex; align-items: center; gap: 8px; padding: 10px 14px;
-  border-bottom: 1px solid #2a2f3a; flex: none;
+  display: flex; align-items: center; gap: 10px; padding: 12px 14px;
+  border-bottom: 1px solid #29243b; flex: none;
+  background: rgba(19, 18, 25, .72);
   cursor: grab; user-select: none; touch-action: none;
 }
 .panel.dragging .head { cursor: grabbing; }
-.title { font-weight: 600; color: #fff; letter-spacing: .2px; flex: 1; font-size: 13px; }
-.title small { display: block; font-weight: 400; font-size: 11px; color: #8b93a7; margin-top: 2px; }
-.iconbtn {
-  width: 26px; height: 26px; border: 0; border-radius: 6px; cursor: pointer;
-  background: transparent; color: #8b93a7; display: grid; place-items: center;
+.logo-wrap {
+  width: 30px; height: 30px; border-radius: 9px; flex: none;
+  background: #1c1928; border: 1px solid #3c335c;
+  display: grid; place-items: center; overflow: hidden;
 }
-.iconbtn:hover { background: #232732; color: #e6e8ee; }
-.body { padding: 12px 14px 6px; overflow-y: auto; flex: 1; }
-.body::-webkit-scrollbar { width: 6px; }
-.body::-webkit-scrollbar-thumb { background: #2a2f3a; border-radius: 3px; }
-.row { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; }
-.modes { display: flex; gap: 4px; margin-bottom: 10px; }
-.mode {
-  flex: 1; min-width: 0; padding: 6px 2px; border-radius: 6px; border: 1px solid #2a2f3a;
-  background: #1e2128; color: #8b93a7; font-size: 11px; cursor: pointer;
+.logo-wrap img { width: 100%; height: 100%; object-fit: contain; display: none; }
+.logo-wrap.loaded img { display: block; }
+.logo-wrap.loaded .logo-fallback { display: none; }
+.logo-fallback { color: #8a6bff; display: grid; place-items: center; }
+.title { font-weight: 800; color: #fff; letter-spacing: .3px; flex: 1; font-size: 13px; text-transform: uppercase; line-height: 1.15; }
+.title small { display: block; font-weight: 500; font-size: 10px; color: #9d95bd; letter-spacing: .6px; margin-top: 2px; text-transform: uppercase; }
+.iconbtn {
+  width: 28px; height: 28px; border: 1.5px solid #3c335c; border-radius: 8px; cursor: pointer;
+  background: #1b1826; color: #a99fd0; display: grid; place-items: center; flex: none;
   transition: background .12s, color .12s, border-color .12s;
+}
+.iconbtn:hover { background: #292340; color: #fff; border-color: #7c5cff; }
+.body { padding: 12px 14px 6px; overflow-y: auto; flex: 1; background: rgba(19, 18, 25, .45); }
+.body::-webkit-scrollbar { width: 6px; }
+.body::-webkit-scrollbar-thumb { background: #3a3352; border-radius: 3px; }
+.acct { font-size: 11px; color: #9d95bd; display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+.acct img { width: 18px; height: 18px; border-radius: 5px; border: 1px solid #3c335c; }
+.acct b { color: #e9e3ff; font-weight: 600; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #4b4562; border: 1px solid #2a263b; flex: none; }
+.dot.on { background: #4ade80; border-color: #276749; box-shadow: 0 0 6px rgba(74, 222, 128, .5); }
+.modes {
+  display: flex; gap: 2px; margin-bottom: 12px; padding: 3px;
+  background: #191622; border: 1.5px solid #5a45a8; border-radius: 14px;
+}
+.mode {
+  flex: 1; min-width: 0; padding: 7px 2px; border-radius: 10px; border: 0;
+  background: transparent; color: #a79ed1; font-size: 10.5px; font-weight: 700;
+  text-transform: uppercase; letter-spacing: .3px; cursor: pointer;
+  transition: background .12s, color .12s;
   text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.mode:hover:not(:disabled) { color: #e6e8ee; border-color: #3a4150; }
-.mode[aria-pressed="true"] { background: #5865f2; color: #fff; border-color: #5865f2; }
+.mode:hover:not(:disabled) { color: #fff; background: rgba(124, 92, 255, .16); }
+.mode[aria-pressed="true"] { background: linear-gradient(180deg, #8a6bff, #6c4df0); color: #fff; box-shadow: 0 2px 8px rgba(108, 77, 240, .35); }
 .mode:disabled { opacity: .45; cursor: default; }
-.pill-row { display: flex; justify-content: center; margin: -4px 0 10px; }
-.pill-mode {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 4px 12px; border-radius: 999px; border: 1px dashed #3a4150;
-  background: #1e2128; color: #8b93a7; font-size: 11px; cursor: pointer;
-  transition: background .12s, color .12s, border-color .12s;
-}
-.pill-mode small { font-size: 9px; text-transform: uppercase; letter-spacing: .5px; opacity: .7; }
-.pill-mode:hover:not(:disabled) { color: #e6e8ee; border-color: #5865f2; }
-.pill-mode[aria-pressed="true"] { background: #5865f2; color: #fff; border-color: #5865f2; border-style: solid; }
-.pill-mode:disabled { opacity: .45; cursor: default; }
-.acct { font-size: 11px; color: #8b93a7; display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
-.acct img { width: 16px; height: 16px; border-radius: 4px; }
-.acct b { color: #e6e8ee; font-weight: 600; }
-.dot { width: 7px; height: 7px; border-radius: 50%; background: #4b5263; }
-.dot.on { background: #4ade80; }
 .drop {
-  border: 1px dashed #3a4150; border-radius: 8px; padding: 16px 10px;
-  text-align: center; color: #8b93a7; cursor: pointer; margin-bottom: 10px; font-size: 12px;
-  transition: border-color .12s, background .12s;
+  border: 2px dashed #5a45a8; border-radius: 14px; padding: 18px 12px;
+  text-align: center; color: #a79ed1; cursor: pointer; margin-bottom: 12px; font-size: 11px;
+  background: rgba(25, 22, 34, .65); text-transform: uppercase; letter-spacing: .4px;
+  transition: border-color .12s, background .12s, color .12s;
 }
-.drop:hover, .drop.over { border-color: #5865f2; background: rgba(88, 101, 242, .08); color: #e6e8ee; }
-.drop b { color: #e6e8ee; }
-.list { list-style: none; margin: 0 0 10px; padding: 0 2px 0 0; max-height: 200px; overflow-y: auto; }
+.drop:hover, .drop.over { border-color: #8a6bff; background: rgba(124, 92, 255, .12); color: #fff; }
+.drop b { color: #fff; }
+.list { list-style: none; margin: 0 0 10px; padding: 0 2px 0 0; max-height: 205px; overflow-y: auto; }
 .list::-webkit-scrollbar { width: 6px; }
-.list::-webkit-scrollbar-thumb { background: #2a2f3a; border-radius: 3px; }
-.item { display: flex; gap: 8px; padding: 6px; border-radius: 8px; background: #1e2128; margin-bottom: 5px; align-items: center; }
-.item.group-start { border-top: 1px solid #5865f2; }
-.item.ok { background: rgba(74, 222, 128, .08); }
-.item.bad { background: rgba(248, 113, 113, .08); }
-.item img.thumb { width: 40px; height: 40px; object-fit: cover; border-radius: 6px; background: #0e1014; flex: none; }
+.list::-webkit-scrollbar-thumb { background: #3a3352; border-radius: 3px; }
+.item { display: flex; gap: 8px; padding: 7px; border-radius: 10px; background: #1b1826; border: 1px solid #2e2942; margin-bottom: 6px; align-items: center; }
+.item.group-start { border-top: 2px solid #7c5cff; }
+.item.ok { background: rgba(74, 222, 128, .08); border-color: rgba(74, 222, 128, .25); }
+.item.bad { background: rgba(248, 113, 113, .09); border-color: rgba(248, 113, 113, .3); }
+.item img.thumb { width: 42px; height: 42px; object-fit: cover; border-radius: 8px; background: #0f0e14; border: 1px solid #322c46; flex: none; }
 .meta { flex: 1; min-width: 0; }
-.meta .name { font-size: 12px; color: #e6e8ee; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.meta .sub { font-size: 11px; color: #8b93a7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
-.bar { height: 3px; border-radius: 2px; background: #2a2f3a; margin-top: 5px; overflow: hidden; }
-.bar > i { display: block; height: 100%; width: 0; background: #5865f2; transition: width .2s; }
-.x { border: 0; background: none; color: #8b93a7; cursor: pointer; font-size: 16px; padding: 2px 6px; line-height: 1; border-radius: 4px; }
-.x:hover { color: #f87171; background: rgba(248, 113, 113, .1); }
+.meta .name { font-size: 12px; color: #f1edff; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.meta .sub { font-size: 10.5px; color: #9d95bd; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.bar { height: 3px; border-radius: 2px; background: #2b263d; margin-top: 5px; overflow: hidden; }
+.bar > i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #7c5cff, #a78bfa); transition: width .2s; }
+.x { border: 0; background: none; color: #9d95bd; cursor: pointer; font-size: 16px; padding: 2px 6px; line-height: 1; border-radius: 6px; }
+.x:hover { color: #f87171; background: rgba(248, 113, 113, .12); }
 .open-link {
   display: inline-flex; align-items: center; justify-content: center;
-  padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 500;
-  background: #1e2128; color: #5865f2; border: 1px solid #2a2f3a;
-  text-decoration: none; cursor: pointer; flex: none; white-space: nowrap;
+  padding: 4px 9px; border-radius: 999px; font-size: 10.5px; font-weight: 700;
+  background: #251f3a; color: #c4b5fd; border: 1px solid #5a45a8;
+  text-decoration: none; cursor: pointer; flex: none; white-space: nowrap; text-transform: uppercase;
 }
-.open-link:hover { background: #5865f2; color: #fff; border-color: #5865f2; }
+.open-link:hover { background: #7c5cff; color: #fff; border-color: #7c5cff; }
 .spinner {
-  width: 12px; height: 12px; border: 2px solid rgba(255, 255, 255, .15);
-  border-top-color: #5865f2; border-radius: 50%;
+  width: 13px; height: 13px; border: 2px solid rgba(255, 255, 255, .14);
+  border-top-color: #8a6bff; border-radius: 50%;
   animation: ssu-spin .8s linear infinite; flex: none;
 }
 @keyframes ssu-spin { to { transform: rotate(360deg); } }
-.titlemode { display: flex; gap: 4px; margin-bottom: 10px; }
-.titlemode button {
-  flex: 1; font-size: 11px; padding: 5px 0; border-radius: 6px; cursor: pointer;
-  background: #1e2128; color: #8b93a7; border: 1px solid #2a2f3a;
+.field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 11px; }
+.field-label {
+  display: inline-block; align-self: flex-start;
+  font-size: 9.5px; font-weight: 800; text-transform: uppercase; letter-spacing: .7px;
+  color: #ddd4ff; background: #2b2444; border: 1px solid #493c7a;
+  padding: 2px 8px; border-radius: 999px; margin-left: 8px; margin-bottom: -7px; position: relative; z-index: 2;
 }
-.titlemode button:hover:not(:disabled) { color: #e6e8ee; border-color: #3a4150; }
-.titlemode button[aria-pressed="true"] { background: #5865f2; color: #fff; border-color: #5865f2; }
-.field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
-.field-label { font-size: 11px; color: #8b93a7; font-weight: 500; }
 .field-row { display: flex; gap: 6px; align-items: center; }
 .text-input {
-  flex: 1; background: #1e2128; border: 1px solid #2a2f3a;
-  color: #e6e8ee; border-radius: 6px; padding: 6px 8px; font-size: 12px;
-  font-family: inherit;
+  flex: 1; background: #1a1724; border: 1.5px solid #5a45a8;
+  color: #f1edff; border-radius: 12px; padding: 8px 10px; font-size: 12px;
+  font-family: inherit; transition: border-color .12s, box-shadow .12s;
 }
-.text-input:focus { outline: none; border-color: #5865f2; }
-.text-input::placeholder { color: #5c6370; }
+.text-input:focus { outline: none; border-color: #8a6bff; box-shadow: 0 0 0 2px rgba(124, 92, 255, .18); }
+.text-input::placeholder { color: #766e96; font-size: 11px; text-transform: none; letter-spacing: 0; }
 textarea.text-input { resize: vertical; min-height: 44px; }
-.vis-buttons { display: flex; gap: 4px; }
+.titlemode { display: flex; gap: 6px; margin-bottom: 11px; }
+.titlemode button {
+  flex: 1; font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: .4px;
+  padding: 6px 0; border-radius: 999px; cursor: pointer;
+  background: #1a1724; color: #a79ed1; border: 1.5px solid #493c7a;
+  transition: background .12s, color .12s, border-color .12s;
+}
+.titlemode button:hover:not(:disabled) { color: #fff; border-color: #7c5cff; }
+.titlemode button[aria-pressed="true"] { background: linear-gradient(180deg, #8a6bff, #6c4df0); color: #fff; border-color: #8a6bff; }
+.vis-buttons {
+  display: flex; gap: 2px; padding: 3px;
+  background: #191622; border: 1.5px solid #5a45a8; border-radius: 999px;
+}
 .vis-buttons button {
-  flex: 1; padding: 5px 0; font-size: 11px; border-radius: 6px;
-  border: 1px solid #2a2f3a; background: #1e2128; color: #8b93a7;
-  cursor: pointer;
+  flex: 1; padding: 6px 0; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .3px;
+  border-radius: 999px; border: 0; background: transparent; color: #a79ed1; cursor: pointer;
+  transition: background .12s, color .12s;
 }
-.vis-buttons button:hover:not(:disabled) { color: #e6e8ee; border-color: #3a4150; }
-.vis-buttons button[aria-pressed="true"] { background: #5865f2; color: #fff; border-color: #5865f2; }
+.vis-buttons button:hover:not(:disabled) { color: #fff; background: rgba(124, 92, 255, .16); }
+.vis-buttons button[aria-pressed="true"] { background: linear-gradient(180deg, #8a6bff, #6c4df0); color: #fff; }
+.vis-buttons button:disabled { opacity: .45; cursor: default; }
 .summary {
-  padding: 6px 14px; font-size: 11px; color: #8b93a7;
-  border-top: 1px solid #2a2f3a; flex: none; display: none;
+  padding: 6px 14px; font-size: 10.5px; color: #9d95bd;
+  border-top: 1px solid #29243b; flex: none; display: none;
+  background: rgba(19, 18, 25, .8); text-transform: uppercase; letter-spacing: .3px;
 }
-.foot { display: flex; gap: 6px; padding: 10px 14px 12px; flex: none; border-top: 1px solid #2a2f3a; }
+.foot {
+  display: flex; gap: 8px; padding: 10px 14px 12px; flex: none;
+  border-top: 1px solid #29243b; background: rgba(19, 18, 25, .82); align-items: center;
+}
 .primary {
-  flex: 1; border: 0; border-radius: 8px; padding: 9px 0; font-size: 13px; font-weight: 600; cursor: pointer;
-  background: #5865f2; color: #fff; transition: background .12s;
+  flex: 1; border: 0; border-radius: 999px; padding: 10px 0; font-size: 11.5px; font-weight: 800;
+  text-transform: uppercase; letter-spacing: .5px; cursor: pointer;
+  background: linear-gradient(180deg, #8a6bff, #6c4df0); color: #fff;
+  box-shadow: 0 4px 14px rgba(108, 77, 240, .35); transition: filter .12s, opacity .12s;
 }
-.primary:hover:not(:disabled) { background: #6b76f5; }
-.primary:disabled { background: #232732; color: #5c6370; cursor: default; }
+.primary:hover:not(:disabled) { filter: brightness(1.09); }
+.primary:disabled { background: #242035; color: #6a6385; box-shadow: none; cursor: default; }
 .ghost {
-  border: 1px solid #2a2f3a; background: #1e2128; color: #8b93a7;
-  border-radius: 8px; padding: 9px 12px; font-size: 12px; cursor: pointer;
+  border: 1.5px solid #5a45a8; background: #1a1724; color: #b7abdf;
+  border-radius: 999px; padding: 10px 14px; font-size: 10px; font-weight: 800;
+  text-transform: uppercase; letter-spacing: .4px; cursor: pointer;
+  transition: background .12s, color .12s, border-color .12s;
 }
-.ghost:hover:not(:disabled) { color: #e6e8ee; border-color: #3a4150; }
-.ghost:disabled { opacity: .45; cursor: default; }
-.status { padding: 8px 14px 10px; font-size: 11px; color: #8b93a7; min-height: 14px; flex: none; border-top: 1px solid #2a2f3a; }
+.ghost:hover:not(:disabled) { color: #fff; border-color: #8a6bff; background: #251f3a; }
+.ghost:disabled { opacity: .4; cursor: default; }
+.status {
+  padding: 7px 14px 9px; font-size: 10.5px; color: #9d95bd; min-height: 14px; flex: none;
+  border-top: 1px solid #29243b; background: rgba(19, 18, 25, .9);
+}
 .status.err { color: #f87171; }
-.link { color: #5865f2; text-decoration: none; }
+.link { color: #a78bfa; text-decoration: none; font-weight: 600; }
 .link:hover { text-decoration: underline; }
-@media (prefers-color-scheme: light) {
-  .panel { background: #f7f8fa; color: #1f2329; border-color: #d8dce5; }
-  .head, .foot, .status, .summary { border-color: #d8dce5; }
-  .title { color: #1f2329; }
-  .title small, .field-label, .acct, .meta .sub, .status, .summary { color: #6b7280; }
-  .mode, .titlemode button, .vis-buttons button, .ghost, .text-input, .open-link, .pill-mode {
-    background: #fff; color: #374151; border-color: #d8dce5;
-  }
-  .pill-mode:hover:not(:disabled) { color: #1f2329; border-color: #5865f2; }
-  .open-link { color: #5865f2; }
-  .open-link:hover { background: #5865f2; color: #fff; }
-  .item { background: #eef1f6; }
-  .item img.thumb { background: #d8dce5; }
-  .drop { border-color: #c4c9d4; color: #6b7280; }
-  .acct b { color: #1f2329; }
-  .meta .name { color: #1f2329; }
-  .bar { background: #d8dce5; }
-  .iconbtn:hover { background: #e5e7eb; color: #1f2329; }
-}
 `;
 
   function el(tag, cls, text) {
@@ -1099,6 +930,27 @@ textarea.text-input { resize: vertical; min-height: 44px; }
     return svg;
   }
 
+  const CUBE_PATH = 'M8 2l6 3.5v5L8 14l-6-3.5v-5L8 2z M2 5.5l6 3.5 6-3.5 M8 9v5';
+
+  function loadLogo(wrap, img) {
+    try {
+      GM_xmlhttpRequest({
+        method: 'GET',
+        url: LOGO_URL,
+        responseType: 'blob',
+        timeout: 10000,
+        onload(response) {
+          if (response.status >= 200 && response.status < 300 && response.response) {
+            img.src = URL.createObjectURL(response.response);
+            wrap.classList.add('loaded');
+          }
+        },
+        onerror() {},
+        ontimeout() {},
+      });
+    } catch (error) {}
+  }
+
   function buildPanel() {
     if (document.getElementById(PANEL_ID)) return null;
     const host = document.createElement('div');
@@ -1109,14 +961,21 @@ textarea.text-input { resize: vertical; min-height: 44px; }
     const panel = el('div', 'panel');
 
     const head = el('div', 'head');
+    const logoWrap = el('div', 'logo-wrap');
+    const logoImg = el('img');
+    logoImg.alt = '';
+    const logoFallback = el('span', 'logo-fallback');
+    logoFallback.append(svgIcon(CUBE_PATH, 18));
+    logoWrap.append(logoImg, logoFallback);
+
     const titleWrap = el('div', 'title');
-    titleWrap.append(document.createTextNode('Steam Showcase Uploader'));
-    const sub = el('small', '', 'All-in-one · Steam CM channel');
+    titleWrap.append(document.createTextNode('All-In-One Uploader'));
+    const sub = el('small', '', 'Steam Showcase · CM Channel');
     titleWrap.append(sub);
     const collapse = el('button', 'iconbtn');
     collapse.title = 'Collapse';
     collapse.append(svgIcon('M3 8h10'));
-    head.append(titleWrap, collapse);
+    head.append(logoWrap, titleWrap, collapse);
 
     const body = el('div', 'body');
     const account = el('div', 'acct');
@@ -1132,20 +991,12 @@ textarea.text-input { resize: vertical; min-height: 44px; }
       return button;
     });
 
-    const pillRow = el('div', 'pill-row');
-    const videoButton = el('button', 'pill-mode');
-    videoButton.type = 'button';
-    videoButton.dataset.mode = 'video';
-    videoButton.append(document.createTextNode('Video'));
-    videoButton.append(el('small', '', 'experimental'));
-    pillRow.append(videoButton);
-
     const drop = el('div', 'drop');
     drop.append(document.createTextNode('Drag images here, or '));
     drop.append(el('b', '', 'click to select'));
     drop.append(el('br'));
-    const hint = el('span', '', 'GIF / PNG / JPG / WebP / HEIC / AVIF / BMP, max 5 MB each');
-    hint.style.fontSize = '11px';
+    const hint = el('span', '', 'GIF / PNG / JPG / WebP / HEIC / AVIF / BMP · max 5 MB each');
+    hint.style.fontSize = '10px';
     drop.append(hint);
     const fileInput = el('input');
     fileInput.type = 'file';
@@ -1195,6 +1046,18 @@ textarea.text-input { resize: vertical; min-height: 44px; }
     });
     visSection.append(visLabel, visRow);
 
+    const guideSection = el('div', 'field');
+    const guideLabel = el('label', 'field-label', 'Guide icon');
+    const guideRow = el('div', 'vis-buttons');
+    const guideButtons = [['none', 'No icon'], ['steam', 'Steam icon']].map(([key, label]) => {
+      const button = el('button', '', label);
+      button.type = 'button';
+      button.dataset.guideIcon = key;
+      guideRow.append(button);
+      return button;
+    });
+    guideSection.append(guideLabel, guideRow);
+
     const summary = el('div', 'summary');
 
     const foot = el('div', 'foot');
@@ -1203,19 +1066,21 @@ textarea.text-input { resize: vertical; min-height: 44px; }
     foot.append(uploadButton, clearButton);
 
     const status = el('div', 'status', '');
-    body.append(account, modes, pillRow, drop, list, titleSection, titleMode, descSection, visSection);
+    body.append(account, modes, drop, list, titleSection, titleMode, descSection, visSection, guideSection);
     panel.append(head, body, summary, foot, status);
     root.append(style, panel, fileInput);
     document.documentElement.append(host);
 
+    loadLogo(logoWrap, logoImg);
     collapse.addEventListener('click', () => {
       panel.classList.toggle('collapsed');
       requestAnimationFrame(() => constrainPanel());
     });
     return {
-      host, panel, head, drop, fileInput, list, modeButtons, videoButton,
+      host, panel, head, drop, fileInput, list, modeButtons,
       titleSection, titleInput, titleMode, filenameButton, hideTitleButton,
       visSection, visButtons, descSection, descInput,
+      guideSection, guideButtons,
       summary, uploadButton, clearButton, status, account, dot, accountText,
     };
   }
@@ -1313,9 +1178,10 @@ textarea.text-input { resize: vertical; min-height: 44px; }
   function updateModeFields() {
     const kind = TARGETS[state.mode].kind;
     const showDesc = (kind === 'publish' || kind === 'artwork');
-    const showVis = (kind !== 'guide');
+    const showGuide = (kind === 'guide');
     ui.descSection.style.display = showDesc ? '' : 'none';
-    ui.visSection.style.display = showVis ? '' : 'none';
+    ui.visSection.style.display = '';
+    ui.guideSection.style.display = showGuide ? '' : 'none';
   }
 
   function renderModes() {
@@ -1323,8 +1189,6 @@ textarea.text-input { resize: vertical; min-height: 44px; }
       button.setAttribute('aria-pressed', String(button.dataset.mode === state.mode));
       button.disabled = state.busy;
     }
-    ui.videoButton.setAttribute('aria-pressed', String(state.mode === 'video'));
-    ui.videoButton.disabled = state.busy;
     updateModeFields();
   }
 
@@ -1341,6 +1205,13 @@ textarea.text-input { resize: vertical; min-height: 44px; }
   function renderVisibility() {
     for (const button of ui.visButtons) {
       button.setAttribute('aria-pressed', String(button.dataset.visibility === state.visibility));
+      button.disabled = state.busy;
+    }
+  }
+
+  function renderGuideIcon() {
+    for (const button of ui.guideButtons) {
+      button.setAttribute('aria-pressed', String(button.dataset.guideIcon === state.guideIcon));
       button.disabled = state.busy;
     }
   }
@@ -1442,6 +1313,7 @@ textarea.text-input { resize: vertical; min-height: 44px; }
     renderModes();
     renderTitleFields();
     renderVisibility();
+    renderGuideIcon();
     renderDescription();
     renderSummary();
     const pending = state.items.some((item) => item.status !== 'ok');
@@ -1628,18 +1500,6 @@ textarea.text-input { resize: vertical; min-height: 44px; }
     return (size / 1048576).toFixed(2) + ' MB';
   }
 
-  function fileToBase64(file) {
-    return file.arrayBuffer().then((buffer) => {
-      const bytes = new Uint8Array(buffer);
-      let bin = '';
-      const chunk = 0x8000;
-      for (let i = 0; i < bytes.length; i += chunk) {
-        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
-      }
-      return btoa(bin);
-    });
-  }
-
   async function runQueue() {
     if (state.busy) {
       state.paused = true;
@@ -1657,10 +1517,6 @@ textarea.text-input { resize: vertical; min-height: 44px; }
     const target = TARGETS[state.mode];
     let index = 0;
     try {
-      if (target.kind === 'guide') {
-        await runGuideQueue(todo);
-        return;
-      }
       const steamid = await waitAccount(20000);
       if (!steamid) throw makeError('STEAM_LOGIN', 'Please sign in to Steam Chat first');
       state.account = steamid;
@@ -1679,12 +1535,16 @@ textarea.text-input { resize: vertical; min-height: 44px; }
           const bytes = kind === 'gif' ? patchGifTail(raw) : raw;
           const sha = await sha1Hex(bytes);
           const ext = kind === 'jpg' ? 'jpg' : kind;
+          const consumer = target.kind === 'guide'
+            ? (state.guideIcon === 'steam' ? 753 : 760)
+            : target.consumer;
           const id = await publishOne({
             target,
             steamid,
             bytes,
             sha,
             ext,
+            consumer,
             title: titleFor(state.titleMode, index, item.file.name, state.titleText),
             description: state.description,
             visibility: state.visibility,
@@ -1729,66 +1589,6 @@ textarea.text-input { resize: vertical; min-height: 44px; }
     }
   }
 
-  async function runGuideQueue(todo) {
-    for (const item of todo) {
-      if (state.paused) break;
-      item.status = 'busy';
-      item.detail = 'Preparing guide editor...';
-      renderList();
-      const raw = new Uint8Array(await item.file.arrayBuffer());
-      if (raw.length > MAX_BYTES) {
-        item.status = 'bad';
-        item.detail = 'File is larger than 5 MB.';
-        renderList();
-        continue;
-      }
-      const kind = imageKind(raw);
-      if (!kind) {
-        item.status = 'bad';
-        item.detail = 'Unsupported file format.';
-        renderList();
-        continue;
-      }
-      const id = 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-      const base64 = await fileToBase64(item.file);
-      GM_setValue(guideDataKey(id), base64);
-      const job = {
-        id,
-        name: item.file.name,
-        type: item.file.type || 'image/gif',
-        title: titleFor(state.titleMode, 1, item.file.name, state.titleText),
-      };
-      localStorage.setItem(GUIDE_JOB_KEY, JSON.stringify(job));
-      localStorage.removeItem(GUIDE_STATE_KEY);
-      openTab('https://steamcommunity.com/sharedfiles/editguide/?appid=760');
-      item.detail = 'Waiting for guide editor...';
-      renderList();
-      const until = Date.now() + 180000;
-      let result = null;
-      while (Date.now() < until) {
-        if (state.paused) break;
-        result = guideReadResult(id);
-        if (result) break;
-        await new Promise((resolve) => setTimeout(resolve, 1200));
-      }
-      if (result && result.ok) {
-        item.status = 'ok';
-        item.id = result.id;
-        item.progress = 1;
-        item.detail = 'Guide published · ' + result.id;
-      } else {
-        item.status = 'bad';
-        const errCode = result ? result.error : 'Timeout';
-        item.detail = friendlyError({ code: errCode, message: errCode });
-      }
-      try { localStorage.removeItem(GUIDE_RESULT_PREFIX + id); } catch (error) {}
-      try { GM_setValue(guideDataKey(id), ''); } catch (error) {}
-      renderList();
-    }
-    const ok = state.items.filter((item) => item.status === 'ok').length;
-    setStatus(ok ? 'Done: ' + ok + ' guide(s)' : '');
-  }
-
   function bindPanel() {
     ui = buildPanel();
     if (!ui) return;
@@ -1803,13 +1603,6 @@ textarea.text-input { resize: vertical; min-height: 44px; }
         refreshControls();
       });
     }
-    ui.videoButton.addEventListener('click', () => {
-      if (state.busy) return;
-      state.mode = 'video';
-      savePrefs();
-      renderList();
-      refreshControls();
-    });
     ui.titleInput.addEventListener('input', () => {
       state.titleText = ui.titleInput.value;
       savePrefs();
@@ -1837,6 +1630,14 @@ textarea.text-input { resize: vertical; min-height: 44px; }
         state.visibility = button.dataset.visibility;
         savePrefs();
         renderVisibility();
+      });
+    }
+    for (const button of ui.guideButtons) {
+      button.addEventListener('click', () => {
+        if (state.busy) return;
+        state.guideIcon = button.dataset.guideIcon;
+        savePrefs();
+        renderGuideIcon();
       });
     }
     ui.descInput.addEventListener('input', () => {
@@ -1881,7 +1682,7 @@ textarea.text-input { resize: vertical; min-height: 44px; }
     });
     window.addEventListener('focus', () => { void detectAccount(); });
     setInterval(() => { void detectAccount(); }, 15000);
-    state.mode = TARGETS[state.mode] ? state.mode : 'workshop';
+    state.mode = TARGETS[state.mode] ? state.mode : 'artwork';
     renderModes();
     renderList();
     renderAccount();
@@ -1893,10 +1694,6 @@ textarea.text-input { resize: vertical; min-height: 44px; }
     loadPrefs();
     if (IS_CHAT) {
       bindPanel();
-      return;
-    }
-    if (IS_GUIDE_EDIT || IS_GUIDE_MANAGE || location.pathname.startsWith('/sharedfiles/filedetails/')) {
-      void runGuideWorker();
       return;
     }
   }
