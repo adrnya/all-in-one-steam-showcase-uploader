@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         All-In-One Steam Showcase Uploader
 // @namespace    https://steamcommunity.com/
-// @version      0.6.1-en
-// @description  Batch upload images/GIFs as Steam showcase items (Workshop / Screenshots / Artwork / Guide). Uses Steam Chat client channel. Supports title, description, visibility; auto-converts WebP/HEIC/AVIF/BMP.
+// @version      0.7.0-en
+// @description  Batch upload images/GIFs as Steam showcase items (Workshop / Screenshots / Artwork / Guide + experimental Video). Uses Steam Chat client channel. Supports title, description, visibility; auto-converts WebP/HEIC/AVIF/BMP.
 // @icon         data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='64'%20height='64'%20viewBox='0%200%2064%2064'%3E%3Crect%20x='2'%20y='2'%20width='60'%20height='60'%20rx='14'%20fill='%2316181d'/%3E%3Cg%20fill='none'%20stroke='%235865f2'%20stroke-width='3'%20stroke-linejoin='round'%20stroke-linecap='round'%3E%3Cpath%20d='M32%2012%2050%2022v20L32%2052%2014%2042V22L32%2012Z'/%3E%3Cpath%20d='M14%2022l18%2010%2018-10'/%3E%3Cpath%20d='M32%2032v20'/%3E%3C/g%3E%3C/svg%3E
 // @author       SmallRob
 // @match        https://steamcommunity.com/*
@@ -37,6 +37,7 @@
     screenshot: { label: 'Screenshots', cloud: 760, consumer: 760, fileType: 5, slots: 1, kind: 'screenshot' },
     artwork: { label: 'Artwork', cloud: 767, consumer: 767, fileType: 3, slots: 1, kind: 'artwork' },
     guide: { label: 'Guide', cloud: 0, consumer: 0, fileType: 9, slots: 1, kind: 'guide' },
+    video: { label: 'Video', cloud: 767, consumer: 730, fileType: 4, slots: 1, kind: 'video' },
   };
 
   const VISIBILITY_ENUM = { public: 0, friends: 1, private: 2 };
@@ -371,7 +372,7 @@
   const IS_GUIDE_MANAGE = /^\/sharedfiles\/manageguide/.test(location.pathname);
   const win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
-  const modeDefs = Object.keys(TARGETS).map((key) => ({ key, ...TARGETS[key] }));
+  const modeDefs = Object.keys(TARGETS).filter((key) => key !== 'video').map((key) => ({ key, ...TARGETS[key] }));
 
   function cm() {
     const app = win.g_FriendsUIApp;
@@ -574,7 +575,7 @@
     const { target, steamid, bytes, sha, ext, title, onStage } = job;
     const meta = FULL_HEIGHT_DIMS;
     const visibility = job.visibility || 'public';
-    const description = job.description || '';
+    const description = target.kind === 'video' ? '' : (job.description || '');
     const link = connectCM(steamid);
     const assertAccount = () => {
       if (accountId() !== steamid) throw makeError('ACCOUNT_CHANGED', 'Account changed during upload');
@@ -956,6 +957,17 @@
 .mode:hover:not(:disabled) { color: #e6e8ee; border-color: #3a4150; }
 .mode[aria-pressed="true"] { background: #5865f2; color: #fff; border-color: #5865f2; }
 .mode:disabled { opacity: .45; cursor: default; }
+.pill-row { display: flex; justify-content: center; margin: -4px 0 10px; }
+.pill-mode {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 12px; border-radius: 999px; border: 1px dashed #3a4150;
+  background: #1e2128; color: #8b93a7; font-size: 11px; cursor: pointer;
+  transition: background .12s, color .12s, border-color .12s;
+}
+.pill-mode small { font-size: 9px; text-transform: uppercase; letter-spacing: .5px; opacity: .7; }
+.pill-mode:hover:not(:disabled) { color: #e6e8ee; border-color: #5865f2; }
+.pill-mode[aria-pressed="true"] { background: #5865f2; color: #fff; border-color: #5865f2; border-style: solid; }
+.pill-mode:disabled { opacity: .45; cursor: default; }
 .acct { font-size: 11px; color: #8b93a7; display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
 .acct img { width: 16px; height: 16px; border-radius: 4px; }
 .acct b { color: #e6e8ee; font-weight: 600; }
@@ -1048,9 +1060,10 @@ textarea.text-input { resize: vertical; min-height: 44px; }
   .head, .foot, .status, .summary { border-color: #d8dce5; }
   .title { color: #1f2329; }
   .title small, .field-label, .acct, .meta .sub, .status, .summary { color: #6b7280; }
-  .mode, .titlemode button, .vis-buttons button, .ghost, .text-input, .open-link {
+  .mode, .titlemode button, .vis-buttons button, .ghost, .text-input, .open-link, .pill-mode {
     background: #fff; color: #374151; border-color: #d8dce5;
   }
+  .pill-mode:hover:not(:disabled) { color: #1f2329; border-color: #5865f2; }
   .open-link { color: #5865f2; }
   .open-link:hover { background: #5865f2; color: #fff; }
   .item { background: #eef1f6; }
@@ -1119,6 +1132,14 @@ textarea.text-input { resize: vertical; min-height: 44px; }
       return button;
     });
 
+    const pillRow = el('div', 'pill-row');
+    const videoButton = el('button', 'pill-mode');
+    videoButton.type = 'button';
+    videoButton.dataset.mode = 'video';
+    videoButton.append(document.createTextNode('Video'));
+    videoButton.append(el('small', '', 'experimental'));
+    pillRow.append(videoButton);
+
     const drop = el('div', 'drop');
     drop.append(document.createTextNode('Drag images here, or '));
     drop.append(el('b', '', 'click to select'));
@@ -1182,7 +1203,7 @@ textarea.text-input { resize: vertical; min-height: 44px; }
     foot.append(uploadButton, clearButton);
 
     const status = el('div', 'status', '');
-    body.append(account, modes, drop, list, titleSection, titleMode, descSection, visSection);
+    body.append(account, modes, pillRow, drop, list, titleSection, titleMode, descSection, visSection);
     panel.append(head, body, summary, foot, status);
     root.append(style, panel, fileInput);
     document.documentElement.append(host);
@@ -1192,7 +1213,7 @@ textarea.text-input { resize: vertical; min-height: 44px; }
       requestAnimationFrame(() => constrainPanel());
     });
     return {
-      host, panel, head, drop, fileInput, list, modeButtons,
+      host, panel, head, drop, fileInput, list, modeButtons, videoButton,
       titleSection, titleInput, titleMode, filenameButton, hideTitleButton,
       visSection, visButtons, descSection, descInput,
       summary, uploadButton, clearButton, status, account, dot, accountText,
@@ -1302,6 +1323,8 @@ textarea.text-input { resize: vertical; min-height: 44px; }
       button.setAttribute('aria-pressed', String(button.dataset.mode === state.mode));
       button.disabled = state.busy;
     }
+    ui.videoButton.setAttribute('aria-pressed', String(state.mode === 'video'));
+    ui.videoButton.disabled = state.busy;
     updateModeFields();
   }
 
@@ -1780,6 +1803,13 @@ textarea.text-input { resize: vertical; min-height: 44px; }
         refreshControls();
       });
     }
+    ui.videoButton.addEventListener('click', () => {
+      if (state.busy) return;
+      state.mode = 'video';
+      savePrefs();
+      renderList();
+      refreshControls();
+    });
     ui.titleInput.addEventListener('input', () => {
       state.titleText = ui.titleInput.value;
       savePrefs();
