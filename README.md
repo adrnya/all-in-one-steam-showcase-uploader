@@ -1,7 +1,7 @@
 # All-In-One Steam Showcase Uploader
 
 A Tampermonkey userscript for batch-uploading images and GIFs to Steam as
-Artwork, Screenshot, Workshop items, or Guide images — directly through the
+Artwork, Screenshot, Workshop items, or Guide images - directly through the
 Steam Chat client channel (CM), with no manual form filling.
 
 ## Features
@@ -20,9 +20,9 @@ Steam Chat client channel (CM), with no manual form filling.
    your browser (Chrome, Firefox, Edge, Opera, Safari).
 2. Open the userscript file:
    [all-in-one-steam-showcase-uploader.user.js](https://raw.githubusercontent.com/adrnya/all-in-one-steam-showcase-uploader/main/all-in-one-steam-showcase-uploader.user.js)
-3. Tampermonkey will detect it and show an install page — click **Install**.
-   (Alternatively: open the Tampermonkey dashboard → **Create a new script** →
-   paste the contents of the `.user.js` file → **Save**.)
+3. Tampermonkey will detect it and show an install page - click **Install**.
+   (Alternatively: open the Tampermonkey dashboard -> **Create a new script** ->
+   paste the contents of the `.user.js` file -> **Save**.)
 4. Make sure the script is enabled in Tampermonkey.
 
 ## Usage
@@ -42,7 +42,7 @@ Steam Chat client channel (CM), with no manual form filling.
 - Max file size: **5 MB** per file.
 - Supported input formats: GIF, PNG, APNG, JPG, WebP, HEIC, AVIF, BMP.
   WebP/HEIC/AVIF/BMP are converted automatically; animated WebP and animated
-  AVIF are not supported — use GIF.
+  AVIF are not supported - use GIF.
 - Requires you to be logged into Steam Chat (the script uses the Chat CM socket).
 - Works only on `steamcommunity.com/chat/*`.
 
