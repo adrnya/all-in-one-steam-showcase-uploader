@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         All-In-One Steam Showcase Uploader
 // @namespace    https://steamcommunity.com/
-// @version      0.7.0
+// @version      0.9.1
 // @description  Batch upload images/GIFs as Steam showcase items (Artwork / Screenshot / Workshop / Guide). Uses Steam Chat client channel. Supports title, description, visibility, guide icon; auto-converts WebP/HEIC/AVIF/BMP.
 // @icon         https://raw.githubusercontent.com/adrnya/all-in-one-steam-showcase-uploader/main/logo.png
-// @author       SmallRob
+// @author       adrnya
 // @match        https://steamcommunity.com/*
 // @grant        unsafeWindow
 // @grant        GM_xmlhttpRequest
@@ -105,6 +105,47 @@
     if (bytes[bytes.length - 1] !== 0x3b) return bytes;
     const out = bytes.slice();
     out[out.length - 1] = 0x21;
+    return out;
+  }
+
+  const IEND_CANONICAL = new Uint8Array([
+    0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82
+  ]);
+
+  const IEND_PATCHED = new Uint8Array([
+    0x00, 0x00, 0x00, 0x01, 0x49, 0x45, 0x4e, 0x44, 0x00, 0xd1, 0x1a, 0x4f, 0xe1
+  ]);
+
+  function isApng(bytes) {
+    if (!bytes || bytes.length < 20) return false;
+    if (bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47 ||
+        bytes[4] !== 0x0d || bytes[5] !== 0x0a || bytes[6] !== 0x1a || bytes[7] !== 0x0a) return false;
+    let offset = 8;
+    while (offset + 12 <= bytes.length) {
+      const view = new DataView(bytes.buffer, bytes.byteOffset + offset, 8);
+      const len = view.getUint32(0, false);
+      if (len > bytes.length - offset - 12) return false;
+      const t0 = bytes[offset + 4];
+      const t1 = bytes[offset + 5];
+      const t2 = bytes[offset + 6];
+      const t3 = bytes[offset + 7];
+      if (t0 === 0x61 && t1 === 0x63 && t2 === 0x54 && t3 === 0x4c) return true;
+      if (t0 === 0x49 && t1 === 0x44 && t2 === 0x41 && t3 === 0x54) return false;
+      if (t0 === 0x49 && t1 === 0x45 && t2 === 0x4e && t3 === 0x44) return false;
+      offset += 12 + len;
+    }
+    return false;
+  }
+
+  function patchApngTail(bytes) {
+    if (!bytes || bytes.length < 12) return bytes;
+    const start = bytes.length - 12;
+    for (let i = 0; i < 12; i++) {
+      if (bytes[start + i] !== IEND_CANONICAL[i]) return bytes;
+    }
+    const out = new Uint8Array(bytes.length + 1);
+    out.set(bytes.subarray(0, start), 0);
+    out.set(IEND_PATCHED, start);
     return out;
   }
 
@@ -681,7 +722,8 @@
     titleText: '',
     description: '',
     visibility: 'public',
-    guideIcon: 'none',
+    guideIcon: 'steam',
+    collapsed: false,
     items: [],
     busy: false,
     paused: false,
@@ -690,26 +732,27 @@
     avatar: '',
   };
 
+  let cachedLogoUrl = '';
+  let cachedLogoLoading = false;
+
   function loadPrefs() {
     try {
       const saved = JSON.parse(GM_getValue(STATE_KEY, '{}') || '{}');
       if (TARGETS[saved.mode]) state.mode = saved.mode;
-      if (['blank', 'filename'].includes(saved.titleMode)) state.titleMode = saved.titleMode;
-      else state.titleMode = 'filename';
-      if (typeof saved.titleText === 'string') state.titleText = saved.titleText;
-      if (typeof saved.description === 'string') state.description = saved.description;
       if (['public', 'friends', 'private'].includes(saved.visibility)) state.visibility = saved.visibility;
       if (['none', 'steam'].includes(saved.guideIcon)) state.guideIcon = saved.guideIcon;
-      else state.guideIcon = 'none';
+      else state.guideIcon = 'steam';
+      state.collapsed = saved.collapsed === true;
     } catch (error) {}
   }
 
   function savePrefs() {
     try {
       GM_setValue(STATE_KEY, JSON.stringify({
-        mode: state.mode, titleMode: state.titleMode, titleText: state.titleText,
-        description: state.description, visibility: state.visibility,
+        mode: state.mode,
+        visibility: state.visibility,
         guideIcon: state.guideIcon,
+        collapsed: state.collapsed,
       }));
     } catch (error) {}
   }
@@ -738,26 +781,29 @@
 :host { all: initial; }
 * { box-sizing: border-box; }
 .panel {
-  position: fixed; right: 18px; bottom: 18px; width: 360px; z-index: 2147483000;
-  font: 12.5px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+  position: fixed; top: 18px; right: 18px; width: 360px; z-index: 2147483000;
+  font: 13px/1.45 "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
   color: #f1edff;
-  background-color: #131219;
+  background-color: #0f0d18;
   background-image:
-    linear-gradient(rgba(255, 255, 255, .028) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, .028) 1px, transparent 1px);
-  background-size: 24px 24px;
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='170' height='170' viewBox='0 0 170 170'%3E%3Cpath d='M32 8 C32 20 44 30 56 30 C44 30 32 40 32 52 C32 40 20 30 8 30 C20 30 32 20 32 8Z' fill='%233b2d6e'/%3E%3Cpath d='M70 6 C70 15 79 22 88 22 C79 22 70 29 70 38 C70 29 61 22 52 22 C61 22 70 15 70 6Z' fill='%232c2252'/%3E%3Cpath d='M56 52 C56 58 62 63 68 63 C62 63 56 68 56 74 C56 68 50 63 44 63 C50 63 56 58 56 52Z' fill='%232c2252' opacity='0.9'/%3E%3Cpolygon points='108,26 116,21 114,32' fill='%231c1630'/%3E%3Cpolygon points='138,56 146,50 145,62' fill='%231c1630'/%3E%3C/svg%3E"),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='170' viewBox='0 0 180 170'%3E%3Cpath d='M42 78 C42 89 53 98 64 98 C53 98 42 107 42 118 C42 107 31 98 20 98 C31 98 42 89 42 78Z' fill='%233b2d6e'/%3E%3Cpath d='M76 112 C76 120 84 127 92 127 C84 127 76 134 76 142 C76 134 68 127 60 127 C68 127 76 120 76 112Z' fill='%232c2252'/%3E%3Cpath d='M22 134 C22 141 29 146 36 146 C29 146 22 151 22 158 C22 151 15 146 8 146 C15 146 22 141 22 134Z' fill='%234c3a87' opacity='0.85'/%3E%3Cpolygon points='112,96 121,91 119,103' fill='%231c1630'/%3E%3Cpolygon points='146,128 155,123 153,135' fill='%231c1630'/%3E%3C/svg%3E"),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='96' viewBox='0 0 96 96'%3E%3Cpath d='M-20 20 L20 -20 M-20 52 L52 -20 M-20 84 L84 -20 M12 108 L108 12 M44 108 L108 44 M76 108 L108 76' stroke='%23241d40' stroke-width='1'/%3E%3Cpolygon points='66,22 74,18 71,27' fill='%231a142d'/%3E%3Cpolygon points='18,64 25,61 23,69' fill='%231a142d'/%3E%3Cpolygon points='80,70 87,66 85,75' fill='%231a142d'/%3E%3C/svg%3E");
+  background-position: left top, left bottom, 0 0;
+  background-repeat: no-repeat, no-repeat, repeat;
+  background-size: 170px 170px, 180px 170px, 96px 96px;
   border: 1.5px solid #3c335c;
   border-radius: 16px;
   box-shadow: 0 14px 36px rgba(0, 0, 0, .55), 0 0 0 1px rgba(124, 92, 255, .08) inset;
   overflow: hidden;
   max-height: calc(100vh - 36px); display: flex; flex-direction: column;
 }
-.panel.collapsed .body, .panel.collapsed .foot, .panel.collapsed .status, .panel.collapsed .summary { display: none; }
+.panel.collapsed .body, .panel.collapsed .foot, .panel.collapsed .status, .panel.collapsed .summary, .panel.collapsed .credits { display: none; }
 .panel.collapsed { max-height: none; }
 .head {
   display: flex; align-items: center; gap: 10px; padding: 12px 14px;
   border-bottom: 1px solid #29243b; flex: none;
-  background: rgba(19, 18, 25, .72);
+  background: rgba(15, 13, 24, .68);
   cursor: grab; user-select: none; touch-action: none;
 }
 .panel.dragging .head { cursor: grabbing; }
@@ -770,20 +816,24 @@
 .logo-wrap.loaded img { display: block; }
 .logo-wrap.loaded .logo-fallback { display: none; }
 .logo-fallback { color: #8a6bff; display: grid; place-items: center; }
-.title { font-weight: 800; color: #fff; letter-spacing: .3px; flex: 1; font-size: 13px; text-transform: uppercase; line-height: 1.15; }
-.title small { display: block; font-weight: 500; font-size: 10px; color: #9d95bd; letter-spacing: .6px; margin-top: 2px; text-transform: uppercase; }
+.title { font-weight: 700; color: #fff; letter-spacing: 0; flex: 1; font-size: 13.5px; line-height: 1.15; }
+.title small { display: block; font-weight: 400; font-size: 10.5px; color: #b1a9cf; margin-top: 2px; }
 .iconbtn {
   width: 28px; height: 28px; border: 1.5px solid #3c335c; border-radius: 8px; cursor: pointer;
   background: #1b1826; color: #a99fd0; display: grid; place-items: center; flex: none;
   transition: background .12s, color .12s, border-color .12s;
 }
 .iconbtn:hover { background: #292340; color: #fff; border-color: #7c5cff; }
-.body { padding: 12px 14px 6px; overflow-y: auto; flex: 1; background: rgba(19, 18, 25, .45); }
+.iconbtn:focus-visible, .mode:focus-visible, .vis-buttons button:focus-visible, .primary:focus-visible, .ghost:focus-visible, .credit-pill:focus-visible, .open-link:focus-visible, .x:focus-visible {
+  outline: 2px solid #8a6bff; outline-offset: 2px;
+}
+.body { padding: 12px 14px 10px; overflow-y: auto; flex: 1; background: rgba(15, 13, 24, .35); }
 .body::-webkit-scrollbar { width: 6px; }
 .body::-webkit-scrollbar-thumb { background: #3a3352; border-radius: 3px; }
-.acct { font-size: 11px; color: #9d95bd; display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
-.acct img { width: 18px; height: 18px; border-radius: 5px; border: 1px solid #3c335c; }
-.acct b { color: #e9e3ff; font-weight: 600; }
+.acct { font-size: 11.5px; color: #b1a9cf; display: flex; align-items: center; gap: 8px; padding-left: 2px; margin-bottom: 10px; min-height: 22px; }
+.acct > span { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+.acct img { width: 20px; height: 20px; border-radius: 6px; border: 1px solid #3c335c; flex: none; }
+.acct b { color: #f1edff; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #4b4562; border: 1px solid #2a263b; flex: none; }
 .dot.on { background: #4ade80; border-color: #276749; box-shadow: 0 0 6px rgba(74, 222, 128, .5); }
 .modes {
@@ -792,23 +842,22 @@
 }
 .mode {
   flex: 1; min-width: 0; padding: 7px 2px; border-radius: 10px; border: 0;
-  background: transparent; color: #a79ed1; font-size: 10.5px; font-weight: 700;
-  text-transform: uppercase; letter-spacing: .3px; cursor: pointer;
-  transition: background .12s, color .12s;
+  background: transparent; color: #b1a9cf; font-size: 11px; font-weight: 600;
+  cursor: pointer; transition: background .12s, color .12s;
   text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .mode:hover:not(:disabled) { color: #fff; background: rgba(124, 92, 255, .16); }
 .mode[aria-pressed="true"] { background: linear-gradient(180deg, #8a6bff, #6c4df0); color: #fff; box-shadow: 0 2px 8px rgba(108, 77, 240, .35); }
 .mode:disabled { opacity: .45; cursor: default; }
 .drop {
-  border: 2px dashed #5a45a8; border-radius: 14px; padding: 18px 12px;
-  text-align: center; color: #a79ed1; cursor: pointer; margin-bottom: 12px; font-size: 11px;
-  background: rgba(25, 22, 34, .65); text-transform: uppercase; letter-spacing: .4px;
+  border: 1.5px dashed #5a45a8; border-radius: 14px; padding: 15px 12px;
+  text-align: center; color: #b1a9cf; cursor: pointer; margin-bottom: 13px; font-size: 12px;
+  background: rgba(25, 22, 34, .65);
   transition: border-color .12s, background .12s, color .12s;
 }
 .drop:hover, .drop.over { border-color: #8a6bff; background: rgba(124, 92, 255, .12); color: #fff; }
-.drop b { color: #fff; }
-.list { list-style: none; margin: 0 0 10px; padding: 0 2px 0 0; max-height: 205px; overflow-y: auto; }
+.drop b { color: #fff; font-weight: 600; }
+.list { list-style: none; margin: 0 0 12px; padding: 0 2px 0 0; max-height: 205px; overflow-y: auto; }
 .list::-webkit-scrollbar { width: 6px; }
 .list::-webkit-scrollbar-thumb { background: #3a3352; border-radius: 3px; }
 .item { display: flex; gap: 8px; padding: 7px; border-radius: 10px; background: #1b1826; border: 1px solid #2e2942; margin-bottom: 6px; align-items: center; }
@@ -818,16 +867,18 @@
 .item img.thumb { width: 42px; height: 42px; object-fit: cover; border-radius: 8px; background: #0f0e14; border: 1px solid #322c46; flex: none; }
 .meta { flex: 1; min-width: 0; }
 .meta .name { font-size: 12px; color: #f1edff; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.meta .sub { font-size: 10.5px; color: #9d95bd; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.meta .sub { font-size: 11px; color: #b1a9cf; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
 .bar { height: 3px; border-radius: 2px; background: #2b263d; margin-top: 5px; overflow: hidden; }
 .bar > i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #7c5cff, #a78bfa); transition: width .2s; }
-.x { border: 0; background: none; color: #9d95bd; cursor: pointer; font-size: 16px; padding: 2px 6px; line-height: 1; border-radius: 6px; }
+.item.new .bar, .item.bad .bar { display: none; }
+.item.ok .bar > i { background: linear-gradient(90deg, #4ade80, #22c55e); }
+.x { border: 0; background: none; color: #b1a9cf; cursor: pointer; font-size: 16px; padding: 2px 6px; line-height: 1; border-radius: 6px; }
 .x:hover { color: #f87171; background: rgba(248, 113, 113, .12); }
 .open-link {
   display: inline-flex; align-items: center; justify-content: center;
-  padding: 4px 9px; border-radius: 999px; font-size: 10.5px; font-weight: 700;
+  padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 600;
   background: #251f3a; color: #c4b5fd; border: 1px solid #5a45a8;
-  text-decoration: none; cursor: pointer; flex: none; white-space: nowrap; text-transform: uppercase;
+  text-decoration: none; cursor: pointer; flex: none; white-space: nowrap;
 }
 .open-link:hover { background: #7c5cff; color: #fff; border-color: #7c5cff; }
 .spinner {
@@ -836,75 +887,85 @@
   animation: ssu-spin .8s linear infinite; flex: none;
 }
 @keyframes ssu-spin { to { transform: rotate(360deg); } }
-.field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 11px; }
+.field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 13px; }
 .field-label {
   display: inline-block; align-self: flex-start;
-  font-size: 9.5px; font-weight: 800; text-transform: uppercase; letter-spacing: .7px;
-  color: #ddd4ff; background: #2b2444; border: 1px solid #493c7a;
-  padding: 2px 8px; border-radius: 999px; margin-left: 8px; margin-bottom: -7px; position: relative; z-index: 2;
+  font-size: 10.5px; font-weight: 600; line-height: 1.25;
+  color: #ddd4ff; background: #2b2444; border: 1px solid #493c7a; border-bottom: 0;
+  padding: 2px 9px 3px; border-radius: 999px 999px 999px 4px;
+  margin-left: 8px; margin-bottom: -6px; position: relative; z-index: 2;
 }
 .field-row { display: flex; gap: 6px; align-items: center; }
 .text-input {
   flex: 1; background: #1a1724; border: 1.5px solid #5a45a8;
-  color: #f1edff; border-radius: 12px; padding: 8px 10px; font-size: 12px;
+  color: #f1edff; border-radius: 12px; padding: 8px 10px; font-size: 12.5px;
   font-family: inherit; transition: border-color .12s, box-shadow .12s;
 }
 .text-input:focus { outline: none; border-color: #8a6bff; box-shadow: 0 0 0 2px rgba(124, 92, 255, .18); }
-.text-input::placeholder { color: #766e96; font-size: 11px; text-transform: none; letter-spacing: 0; }
+.text-input::placeholder { color: #82799f; font-size: 11.5px; }
 textarea.text-input { resize: vertical; min-height: 44px; }
-.titlemode { display: flex; gap: 6px; margin-bottom: 11px; }
-.titlemode button {
-  flex: 1; font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: .4px;
-  padding: 6px 0; border-radius: 999px; cursor: pointer;
-  background: #1a1724; color: #a79ed1; border: 1.5px solid #493c7a;
-  transition: background .12s, color .12s, border-color .12s;
-}
-.titlemode button:hover:not(:disabled) { color: #fff; border-color: #7c5cff; }
-.titlemode button[aria-pressed="true"] { background: linear-gradient(180deg, #8a6bff, #6c4df0); color: #fff; border-color: #8a6bff; }
 .vis-buttons {
   display: flex; gap: 2px; padding: 3px;
   background: #191622; border: 1.5px solid #5a45a8; border-radius: 999px;
 }
 .vis-buttons button {
-  flex: 1; padding: 6px 0; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .3px;
-  border-radius: 999px; border: 0; background: transparent; color: #a79ed1; cursor: pointer;
+  flex: 1; padding: 6px 0; font-size: 11px; font-weight: 600;
+  border-radius: 999px; border: 0; background: transparent; color: #b1a9cf; cursor: pointer;
   transition: background .12s, color .12s;
 }
 .vis-buttons button:hover:not(:disabled) { color: #fff; background: rgba(124, 92, 255, .16); }
 .vis-buttons button[aria-pressed="true"] { background: linear-gradient(180deg, #8a6bff, #6c4df0); color: #fff; }
 .vis-buttons button:disabled { opacity: .45; cursor: default; }
 .summary {
-  padding: 6px 14px; font-size: 10.5px; color: #9d95bd;
+  padding: 6px 14px; font-size: 11px; color: #b1a9cf;
   border-top: 1px solid #29243b; flex: none; display: none;
-  background: rgba(19, 18, 25, .8); text-transform: uppercase; letter-spacing: .3px;
+  background: rgba(15, 13, 24, .8);
 }
 .foot {
   display: flex; gap: 8px; padding: 10px 14px 12px; flex: none;
-  border-top: 1px solid #29243b; background: rgba(19, 18, 25, .82); align-items: center;
+  border-top: 1px solid #29243b; background: rgba(15, 13, 24, .55); align-items: center;
 }
 .primary {
-  flex: 1; border: 0; border-radius: 999px; padding: 10px 0; font-size: 11.5px; font-weight: 800;
-  text-transform: uppercase; letter-spacing: .5px; cursor: pointer;
-  background: linear-gradient(180deg, #8a6bff, #6c4df0); color: #fff;
+  flex: 1; border: 0; border-radius: 999px; padding: 10px 0; font-size: 12.5px; font-weight: 600;
+  cursor: pointer; background: linear-gradient(180deg, #8a6bff, #6c4df0); color: #fff;
   box-shadow: 0 4px 14px rgba(108, 77, 240, .35); transition: filter .12s, opacity .12s;
 }
 .primary:hover:not(:disabled) { filter: brightness(1.09); }
-.primary:disabled { background: #242035; color: #6a6385; box-shadow: none; cursor: default; }
+.primary:disabled { background: #211d30; color: #8f86ad; box-shadow: 0 0 0 1.5px #2e2942 inset; cursor: default; }
 .ghost {
-  border: 1.5px solid #5a45a8; background: #1a1724; color: #b7abdf;
-  border-radius: 999px; padding: 10px 14px; font-size: 10px; font-weight: 800;
-  text-transform: uppercase; letter-spacing: .4px; cursor: pointer;
+  border: 1px solid transparent; background: transparent; color: #b1a9cf;
+  border-radius: 999px; padding: 9px 12px; font-size: 11.5px; font-weight: 500; cursor: pointer;
   transition: background .12s, color .12s, border-color .12s;
 }
-.ghost:hover:not(:disabled) { color: #fff; border-color: #8a6bff; background: #251f3a; }
-.ghost:disabled { opacity: .4; cursor: default; }
+.ghost:hover:not(:disabled) { color: #fff; background: #221d33; border-color: #493c7a; }
+.ghost:disabled { opacity: .55; cursor: default; }
 .status {
-  padding: 7px 14px 9px; font-size: 10.5px; color: #9d95bd; min-height: 14px; flex: none;
-  border-top: 1px solid #29243b; background: rgba(19, 18, 25, .9);
+  padding: 7px 14px 9px; font-size: 11px; color: #b1a9cf; min-height: 14px; flex: none;
+  border-top: 1px solid #29243b; background: rgba(15, 13, 24, .65);
 }
+.status:empty { display: none; }
 .status.err { color: #f87171; }
 .link { color: #a78bfa; text-decoration: none; font-weight: 600; }
 .link:hover { text-decoration: underline; }
+.credits {
+  display: flex; gap: 6px; padding: 7px 14px 9px; flex: none;
+  border-top: 1px solid #29243b; background: rgba(15, 13, 24, .65);
+  justify-content: center; flex-wrap: wrap;
+}
+.credit-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 9px; border-radius: 999px;
+  background: #1b1826; border: 1px solid #2e2942;
+  color: #c4b5fd; font-size: 10.5px; font-weight: 600;
+  text-decoration: none; white-space: nowrap;
+  transition: background .12s, border-color .12s, color .12s, opacity .12s;
+  opacity: .88;
+}
+.credit-pill:hover { background: #251f3a; border-color: #7c5cff; color: #fff; opacity: 1; }
+.credit-pill svg { flex: none; }
+.ic-steam { color: #66c0f4; }
+.ic-deviantart { color: #4dc47d; }
+.ic-kofi { color: #ff7a70; }
 `;
 
   function el(tag, cls, text) {
@@ -930,9 +991,36 @@ textarea.text-input { resize: vertical; min-height: 44px; }
     return svg;
   }
 
+  function creditIcon(kind) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'currentColor');
+    svg.classList.add('ic-' + kind);
+    const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    if (kind === 'steam') {
+      p.setAttribute('d', 'M11.979 0C5.678 0 .511 4.86.022 11.037l6.432 2.658c.545-.371 1.203-.59 1.912-.59.063 0 .125.004.188.006l2.861-4.142V8.91c0-2.495 2.028-4.524 4.524-4.524 2.494 0 4.524 2.031 4.524 4.527s-2.03 4.525-4.524 4.525h-.105l-4.076 2.911c0 .052.004.105.004.159 0 1.875-1.515 3.396-3.39 3.396-1.635 0-3.016-1.173-3.331-2.727L.436 15.27C1.862 20.307 6.486 24 11.979 24c6.627 0 11.999-5.373 11.999-12S18.605 0 11.979 0zM7.54 18.21l-1.473-.61c.262.543.714.999 1.314 1.25 1.297.539 2.793-.076 3.332-1.375.263-.63.264-1.319.005-1.949s-.75-1.121-1.377-1.383c-.624-.26-1.29-.249-1.878-.03l1.523.63c.956.4 1.409 1.5 1.009 2.455-.397.957-1.497 1.41-2.454 1.012H7.54zm11.415-9.303c0-1.662-1.353-3.015-3.015-3.015-1.665 0-3.015 1.353-3.015 3.015 0 1.665 1.35 3.015 3.015 3.015 1.663 0 3.015-1.35 3.015-3.015zm-5.273-.005c0-1.252 1.013-2.266 2.265-2.266 1.249 0 2.266 1.014 2.266 2.266 0 1.251-1.017 2.265-2.266 2.265-1.252 0-2.265-1.014-2.265-2.265z');
+    } else if (kind === 'deviantart') {
+      p.setAttribute('d', 'M19.207 4.794l.23-.43V0H15.07l-3.4 6.356-.25.47H4.753v5.354h3.565l-.257.476L4.752 19.03V24h4.367l3.422-6.39.246-.46h6.592v-5.355h-3.6l.246-.46 3.182-6.541z');
+    } else if (kind === 'kofi') {
+      p.setAttribute('fill-rule', 'evenodd');
+      p.setAttribute('d', 'M4 5H17A2 2 0 0 1 19 7V13A5 5 0 0 1 14 18H7A5 5 0 0 1 2 13V7A2 2 0 0 1 4 5ZM10.5 15.3C10.5 15.3 6.8 12 6.8 9.7C6.8 8.4 7.8 7.5 9 7.5C9.8 7.5 10.3 7.9 10.5 8.4C10.7 7.9 11.2 7.5 12 7.5C13.2 7.5 14.2 8.4 14.2 9.7C14.2 12 10.5 15.3 10.5 15.3ZM19 8H20.5A3.5 3.5 0 0 1 20.5 15H19V13H20.5A1.5 1.5 0 0 0 20.5 10H19V8Z');
+    }
+    svg.append(p);
+    return svg;
+  }
+
   const CUBE_PATH = 'M8 2l6 3.5v5L8 14l-6-3.5v-5L8 2z M2 5.5l6 3.5 6-3.5 M8 9v5';
 
   function loadLogo(wrap, img) {
+    if (cachedLogoUrl) {
+      img.src = cachedLogoUrl;
+      wrap.classList.add('loaded');
+      return;
+    }
+    if (cachedLogoLoading) return;
+    cachedLogoLoading = true;
     try {
       GM_xmlhttpRequest({
         method: 'GET',
@@ -940,15 +1028,19 @@ textarea.text-input { resize: vertical; min-height: 44px; }
         responseType: 'blob',
         timeout: 10000,
         onload(response) {
+          cachedLogoLoading = false;
           if (response.status >= 200 && response.status < 300 && response.response) {
-            img.src = URL.createObjectURL(response.response);
+            cachedLogoUrl = URL.createObjectURL(response.response);
+            img.src = cachedLogoUrl;
             wrap.classList.add('loaded');
           }
         },
-        onerror() {},
-        ontimeout() {},
+        onerror() { cachedLogoLoading = false; },
+        ontimeout() { cachedLogoLoading = false; },
       });
-    } catch (error) {}
+    } catch (error) {
+      cachedLogoLoading = false;
+    }
   }
 
   function buildPanel() {
@@ -970,11 +1062,16 @@ textarea.text-input { resize: vertical; min-height: 44px; }
 
     const titleWrap = el('div', 'title');
     titleWrap.append(document.createTextNode('All-In-One Uploader'));
-    const sub = el('small', '', 'Steam Showcase · CM Channel');
+    const sub = el('small', '', 'by Precision Artwork');
     titleWrap.append(sub);
     const collapse = el('button', 'iconbtn');
-    collapse.title = 'Collapse';
-    collapse.append(svgIcon('M3 8h10'));
+    collapse.title = 'Collapse panel';
+    collapse.setAttribute('aria-label', 'Collapse panel');
+    collapse.setAttribute('aria-expanded', 'true');
+    const iconMinus = svgIcon('M3 8h10');
+    const iconPlus = svgIcon('M8 3v10 M3 8h10');
+    iconPlus.style.display = 'none';
+    collapse.append(iconMinus, iconPlus);
     head.append(logoWrap, titleWrap, collapse);
 
     const body = el('div', 'body');
@@ -996,7 +1093,7 @@ textarea.text-input { resize: vertical; min-height: 44px; }
     drop.append(el('b', '', 'click to select'));
     drop.append(el('br'));
     const hint = el('span', '', 'GIF / PNG / JPG / WebP / HEIC / AVIF / BMP · max 5 MB each');
-    hint.style.fontSize = '10px';
+    hint.style.fontSize = '10.5px';
     drop.append(hint);
     const fileInput = el('input');
     fileInput.type = 'file';
@@ -1016,14 +1113,17 @@ textarea.text-input { resize: vertical; min-height: 44px; }
     titleRow.append(titleInput);
     titleSection.append(titleLabel, titleRow);
 
-    const titleMode = el('div', 'titlemode');
+    const titleModeSection = el('div', 'field');
+    const titleModeLabel = el('label', 'field-label', 'Title mode');
+    const titleModeRow = el('div', 'vis-buttons');
     const filenameButton = el('button', '', 'Filename');
     filenameButton.type = 'button';
     filenameButton.dataset.title = 'filename';
     const hideTitleButton = el('button', '', 'Hide title');
     hideTitleButton.type = 'button';
     hideTitleButton.dataset.title = 'blank';
-    titleMode.append(filenameButton, hideTitleButton);
+    titleModeRow.append(filenameButton, hideTitleButton);
+    titleModeSection.append(titleModeLabel, titleModeRow);
 
     const descSection = el('div', 'field');
     const descLabel = el('label', 'field-label', 'Description');
@@ -1066,22 +1166,35 @@ textarea.text-input { resize: vertical; min-height: 44px; }
     foot.append(uploadButton, clearButton);
 
     const status = el('div', 'status', '');
-    body.append(account, modes, drop, list, titleSection, titleMode, descSection, visSection, guideSection);
-    panel.append(head, body, summary, foot, status);
+
+    const credits = el('div', 'credits');
+    const creditLinks = [
+      { kind: 'steam', label: 'Steam', url: 'https://steamcommunity.com/profiles/76561198022870534' },
+      { kind: 'deviantart', label: 'DeviantArt', url: 'https://www.deviantart.com/precisionartwork' },
+      { kind: 'kofi', label: 'Ko-Fi', url: 'https://ko-fi.com/precision_artwork' },
+    ];
+    for (const c of creditLinks) {
+      const a = el('a', 'credit-pill');
+      a.href = c.url;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      a.title = c.label;
+      a.append(creditIcon(c.kind), document.createTextNode(c.label));
+      credits.append(a);
+    }
+
+    body.append(account, modes, drop, list, titleSection, titleModeSection, descSection, visSection, guideSection);
+    panel.append(head, body, summary, foot, status, credits);
     root.append(style, panel, fileInput);
     document.documentElement.append(host);
 
     loadLogo(logoWrap, logoImg);
-    collapse.addEventListener('click', () => {
-      panel.classList.toggle('collapsed');
-      requestAnimationFrame(() => constrainPanel());
-    });
     return {
-      host, panel, head, drop, fileInput, list, modeButtons,
-      titleSection, titleInput, titleMode, filenameButton, hideTitleButton,
+      host, panel, head, collapseBtn: collapse, iconMinus, iconPlus, drop, fileInput, list, modeButtons,
+      titleSection, titleInput, titleModeRow, filenameButton, hideTitleButton,
       visSection, visButtons, descSection, descInput,
       guideSection, guideButtons,
-      summary, uploadButton, clearButton, status, account, dot, accountText,
+      summary, uploadButton, clearButton, status, account, dot, accountText, credits,
     };
   }
 
@@ -1099,6 +1212,20 @@ textarea.text-input { resize: vertical; min-height: 44px; }
     top = Math.min(Math.max(0, top), maxTop);
     ui.panel.style.left = left + 'px';
     ui.panel.style.top = top + 'px';
+  }
+
+  function applyCollapsed(collapsed) {
+    if (!ui || !ui.panel) return;
+    ui.panel.classList.toggle('collapsed', collapsed);
+    if (ui.iconMinus) ui.iconMinus.style.display = collapsed ? 'none' : '';
+    if (ui.iconPlus) ui.iconPlus.style.display = collapsed ? '' : 'none';
+    if (ui.collapseBtn) {
+      ui.collapseBtn.title = collapsed ? 'Expand panel' : 'Collapse panel';
+      ui.collapseBtn.setAttribute('aria-label', collapsed ? 'Expand panel' : 'Collapse panel');
+      ui.collapseBtn.setAttribute('aria-expanded', String(!collapsed));
+    }
+    requestAnimationFrame(() => constrainPanel());
+    if (!collapsed) void detectAccount();
   }
 
   function applyPanelPos() {
@@ -1261,11 +1388,21 @@ textarea.text-input { resize: vertical; min-height: 44px; }
     }
   }
 
+  function updateItemDom(item) {
+    if (!item || !item.el || !item.el.isConnected) return;
+    const sub = item.el.querySelector('.sub');
+    if (sub) sub.textContent = item.detail || '';
+    const fill = item.el.querySelector('.bar > i');
+    if (fill) fill.style.width = Math.round((item.progress || 0) * 100) + '%';
+  }
+
   function renderList() {
     ui.list.replaceChildren();
     const slots = TARGETS[state.mode].slots;
     state.items.forEach((item, index) => {
       const li = el('li', 'item');
+      item.el = li;
+      if (item.status === 'new') li.classList.add('new');
       if (slots > 1 && index > 0 && index % slots === 0) li.classList.add('group-start');
       if (item.status === 'ok') li.classList.add('ok');
       if (item.status === 'bad') li.classList.add('bad');
@@ -1326,12 +1463,25 @@ textarea.text-input { resize: vertical; min-height: 44px; }
     ui.drop.style.display = state.busy ? 'none' : '';
   }
 
+  function resetBatchFields() {
+    state.titleText = '';
+    state.titleMode = 'filename';
+    state.description = '';
+    if (ui) {
+      ui.titleInput.value = '';
+      ui.descInput.value = '';
+    }
+    renderTitleFields();
+    renderDescription();
+  }
+
   function setStatus(text, isError) {
     ui.status.textContent = text || '';
     ui.status.className = 'status' + (isError ? ' err' : '');
   }
 
-  async function detectAccount() {
+  async function detectAccount(force) {
+    if (!force && (document.hidden || (ui && ui.panel.classList.contains('collapsed')))) return;
     const id = accountId();
     if (!id) {
       state.account = '';
@@ -1373,6 +1523,7 @@ textarea.text-input { resize: vertical; min-height: 44px; }
         status: 'new',
         id: '',
         dims: null,
+        el: null,
       };
       state.items.push(item);
       void prepareItem(item);
@@ -1520,7 +1671,7 @@ textarea.text-input { resize: vertical; min-height: 44px; }
       const steamid = await waitAccount(20000);
       if (!steamid) throw makeError('STEAM_LOGIN', 'Please sign in to Steam Chat first');
       state.account = steamid;
-      await detectAccount();
+      await detectAccount(true);
       for (const item of todo) {
         if (state.paused) break;
         index += 1;
@@ -1532,7 +1683,9 @@ textarea.text-input { resize: vertical; min-height: 44px; }
           if (raw.length > MAX_BYTES) throw makeError('TOO_BIG', 'File exceeds 5 MB');
           const kind = imageKind(raw);
           if (!kind) throw makeError('BAD_FILE', 'Not GIF / PNG / JPG');
-          const bytes = kind === 'gif' ? patchGifTail(raw) : raw;
+          let bytes = raw;
+          if (kind === 'gif') bytes = patchGifTail(raw);
+          else if (kind === 'png' && isApng(raw)) bytes = patchApngTail(raw);
           const sha = await sha1Hex(bytes);
           const ext = kind === 'jpg' ? 'jpg' : kind;
           const consumer = target.kind === 'guide'
@@ -1551,7 +1704,7 @@ textarea.text-input { resize: vertical; min-height: 44px; }
             onStage(text, ratio) {
               item.detail = text;
               item.progress = Math.min(0.98, ratio);
-              renderList();
+              updateItemDom(item);
             },
           });
           item.status = 'ok';
@@ -1580,6 +1733,7 @@ textarea.text-input { resize: vertical; min-height: 44px; }
         link.rel = 'noopener';
         ui.status.append(document.createTextNode(' · '), link);
       }
+      if (!state.paused) resetBatchFields();
     } catch (error) {
       setStatus(friendlyError(error), true);
     } finally {
@@ -1592,8 +1746,14 @@ textarea.text-input { resize: vertical; min-height: 44px; }
   function bindPanel() {
     ui = buildPanel();
     if (!ui) return;
+    applyCollapsed(state.collapsed);
     applyPanelPos();
     bindDrag();
+    ui.collapseBtn.addEventListener('click', () => {
+      state.collapsed = !state.collapsed;
+      savePrefs();
+      applyCollapsed(state.collapsed);
+    });
     for (const button of ui.modeButtons) {
       button.addEventListener('click', () => {
         if (state.busy) return;
@@ -1605,7 +1765,6 @@ textarea.text-input { resize: vertical; min-height: 44px; }
     }
     ui.titleInput.addEventListener('input', () => {
       state.titleText = ui.titleInput.value;
-      savePrefs();
       renderTitleFields();
     });
     ui.filenameButton.addEventListener('click', () => {
@@ -1613,7 +1772,6 @@ textarea.text-input { resize: vertical; min-height: 44px; }
       state.titleText = '';
       state.titleMode = 'filename';
       ui.titleInput.value = '';
-      savePrefs();
       renderTitleFields();
     });
     ui.hideTitleButton.addEventListener('click', () => {
@@ -1621,7 +1779,6 @@ textarea.text-input { resize: vertical; min-height: 44px; }
       state.titleText = '';
       state.titleMode = 'blank';
       ui.titleInput.value = '';
-      savePrefs();
       renderTitleFields();
     });
     for (const button of ui.visButtons) {
@@ -1642,7 +1799,6 @@ textarea.text-input { resize: vertical; min-height: 44px; }
     }
     ui.descInput.addEventListener('input', () => {
       state.description = ui.descInput.value;
-      savePrefs();
     });
     ui.drop.addEventListener('click', () => ui.fileInput.click());
     ui.fileInput.addEventListener('change', () => {
@@ -1681,13 +1837,16 @@ textarea.text-input { resize: vertical; min-height: 44px; }
       setStatus('');
     });
     window.addEventListener('focus', () => { void detectAccount(); });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) void detectAccount();
+    });
     setInterval(() => { void detectAccount(); }, 15000);
     state.mode = TARGETS[state.mode] ? state.mode : 'artwork';
     renderModes();
     renderList();
     renderAccount();
     refreshControls();
-    void detectAccount();
+    void detectAccount(true);
   }
 
   function init() {
