@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         All-In-One Steam Showcase Uploader
 // @namespace    https://steamcommunity.com/
-// @version      0.9.1
+// @version      0.9.2
 // @description  Batch upload images/GIFs as Steam showcase items (Artwork / Screenshot / Workshop / Guide). Uses Steam Chat client channel. Supports title, description, visibility, guide icon; auto-converts WebP/HEIC/AVIF/BMP.
 // @icon         https://raw.githubusercontent.com/adrnya/all-in-one-steam-showcase-uploader/main/logo.png
 // @author       adrnya
@@ -664,7 +664,7 @@
         onStage('Publishing showcase item', 0.85);
         if (target.kind === 'screenshot') {
           const perms = SCREENSHOT_PERMS[visibility] || 8;
-          const caption = title === BLANK_TITLE ? '' : title;
+          const caption = title;
           const added = await link.send(7301, [
             [1, 0, target.cloud], [2, 2, filename], [3, 2, filename],
             [4, 5, Math.floor(Date.now() / 1000)], [5, 0, meta.w], [6, 0, meta.h],
@@ -680,9 +680,12 @@
             throw makeError('PUBLISH_' + result, 'Steam did not accept the screenshot (' + result + ')');
           }
           try {
-            await link.call('PublishedFile.Update#1', [
-              [1, 0, consumer], [2, 1, id], [15, 0, meta.w], [16, 0, meta.h],
-            ], 20000);
+            const updateFields = [
+              [1, 0, consumer], [2, 1, id],
+              [15, 0, meta.w], [16, 0, meta.h],
+            ];
+            if (title === BLANK_TITLE) updateFields.push([3, 2, title]);
+            await link.call('PublishedFile.Update#1', updateFields, 20000);
           } catch (error) {}
           return id;
         }
@@ -874,6 +877,8 @@
 .item.ok .bar > i { background: linear-gradient(90deg, #4ade80, #22c55e); }
 .x { border: 0; background: none; color: #b1a9cf; cursor: pointer; font-size: 16px; padding: 2px 6px; line-height: 1; border-radius: 6px; }
 .x:hover { color: #f87171; background: rgba(248, 113, 113, .12); }
+.x:disabled { opacity: .4; cursor: default; }
+.x:disabled:hover { color: #b1a9cf; background: none; }
 .open-link {
   display: inline-flex; align-items: center; justify-content: center;
   padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 600;
@@ -1396,6 +1401,15 @@ textarea.text-input { resize: vertical; min-height: 44px; }
     if (fill) fill.style.width = Math.round((item.progress || 0) * 100) + '%';
   }
 
+  function moveToDone(item) {
+    const idx = state.items.indexOf(item);
+    if (idx < 0) return;
+    state.items.splice(idx, 1);
+    let insertAt = state.items.findIndex((x) => x.status === 'ok' || x.status === 'bad');
+    if (insertAt < 0) insertAt = state.items.length;
+    state.items.splice(insertAt, 0, item);
+  }
+
   function renderList() {
     ui.list.replaceChildren();
     const slots = TARGETS[state.mode].slots;
@@ -1461,6 +1475,7 @@ textarea.text-input { resize: vertical; min-height: 44px; }
     ui.clearButton.disabled = state.busy || !state.items.length;
     ui.fileInput.disabled = state.busy;
     ui.drop.style.display = state.busy ? 'none' : '';
+    for (const btn of ui.list.querySelectorAll('.x')) btn.disabled = state.busy;
   }
 
   function resetBatchFields() {
@@ -1509,6 +1524,7 @@ textarea.text-input { resize: vertical; min-height: 44px; }
 
   function addFiles(fileList) {
     if (state.busy) return;
+    const newItems = [];
     for (const file of Array.from(fileList)) {
       const item = {
         file,
@@ -1525,9 +1541,10 @@ textarea.text-input { resize: vertical; min-height: 44px; }
         dims: null,
         el: null,
       };
-      state.items.push(item);
+      newItems.push(item);
       void prepareItem(item);
     }
+    state.items = newItems.reverse().concat(state.items);
     renderList();
     refreshControls();
   }
@@ -1659,7 +1676,7 @@ textarea.text-input { resize: vertical; min-height: 44px; }
       refreshControls();
       return;
     }
-    const todo = state.items.filter((item) => item.status !== 'ok');
+    const todo = state.items.filter((item) => item.status !== 'ok').reverse();
     if (!todo.length) return;
     state.busy = true;
     state.paused = false;
@@ -1674,6 +1691,7 @@ textarea.text-input { resize: vertical; min-height: 44px; }
       await detectAccount(true);
       for (const item of todo) {
         if (state.paused) break;
+        if (item.status === 'ok') continue;
         index += 1;
         item.status = 'busy';
         item.progress = 0;
@@ -1711,6 +1729,7 @@ textarea.text-input { resize: vertical; min-height: 44px; }
           item.id = id;
           item.progress = 1;
           item.detail = 'Published · ' + id;
+          moveToDone(item);
           renderList();
         } catch (error) {
           if (error.code === 'CLOUD_TIMEOUT' || error.code === 'CM_DISCONNECTED') {
@@ -1719,6 +1738,7 @@ textarea.text-input { resize: vertical; min-height: 44px; }
           } else {
             item.status = 'bad';
             item.detail = friendlyError(error);
+            moveToDone(item);
           }
           renderList();
           throw error;
